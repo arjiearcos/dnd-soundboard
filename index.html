@@ -153,6 +153,7 @@
     padding: 0 1rem 1.5rem;
     font-style: italic;
   }
+  footer a { color: var(--gold-dim); }
 </style>
 </head>
 <body>
@@ -168,40 +169,164 @@
 
 <main id="board"></main>
 
-<footer>All cues synthesized live in the browser. Pads marked ↻ loop until tapped again.</footer>
+<footer>
+  Real CC0/CC-BY sound effects (see <a href="https://github.com/arjiearcos/dnd-soundboard#credits">credits</a>),
+  with live synth fallback when files can't load. Pads marked ↻ loop until tapped again.
+</footer>
 
 <script>
 (() => {
   'use strict';
 
+  // ---- audio files ---------------------------------------------------------
+  // Each pad id can have a real recording; the synth recipe below stays as a
+  // fallback while the file loads or if fetching fails (e.g. opened via file://).
+  // Swap any mapping here to re-skin a cue.
+  const FILES = {
+    trapArmed:     { src: 'sounds/trap-arm.mp3' },
+    trapTriggered: { src: 'sounds/trap-trigger.mp3' },
+    critHit:       { src: 'sounds/crit-hit.mp3' },
+    critFail:      { src: 'sounds/crit-fail.mp3' },
+    deathRattle:   { src: 'sounds/enemy-down.mp3' },
+    fireball:      { src: 'sounds/fireball.mp3' },
+    secretDoor:    { src: 'sounds/secret-door.mp3' },
+    treasure:      { src: 'sounds/treasure.mp3' },
+    levelUp:       { src: 'sounds/level-up.mp3' },
+    notice:        { src: 'sounds/notice.mp3', gain: 0.7 },
+    lockpickOk:    { src: 'sounds/lockpick-ok.mp3' },
+    lockpickFail:  { src: 'sounds/lockpick-fail.mp3' },
+    heartbeat:     { src: 'sounds/heartbeat.mp3', loop: true, gain: 0.9 },
+    countdown:     { src: 'sounds/clock.mp3', loop: true },
+    doorKnock:     { src: 'sounds/door-knock.mp3', repeat: [0, 0.35, 0.7] },
+    doorSlam:      { src: 'sounds/door-slam.mp3' },
+    townBell:      { src: 'sounds/town-bell.mp3' },
+    dragonClose:   { src: 'sounds/dragon-roar.mp3' },
+    dragonFar:     { src: 'sounds/dragon-roar.mp3', distant: true },
+    magicCast:     { src: 'sounds/magic-cast.mp3' },
+    necroCast:     { src: 'sounds/necro-cast.mp3' },
+    sessionStart:  { src: 'sounds/session-start.mp3' },
+    questAccepted: { src: 'sounds/quest-accept.mp3' },
+    questComplete: { src: 'sounds/quest-complete.mp3' },
+    tavern:        { src: 'sounds/tavern.mp3', loop: true, gain: 0.8 },
+    storm:         { src: 'sounds/storm.mp3', loop: true }
+  };
+
   let ctx = null;
   let master = null;
+  const buffers = {};       // id -> AudioBuffer
+  const rawData = {};       // id -> ArrayBuffer awaiting decode
   const activeNodes = new Set();
   const activeLoops = new Map(); // pad id -> stop()
 
   function audio() {
-    if (!ctx) {
-      ctx = new (window.AudioContext || window.webkitAudioContext)();
-      master = ctx.createGain();
-      master.gain.value = document.getElementById('volume').value / 100;
-      // safety limiter: keeps stingers from spiking over quiet ambience
-      const comp = ctx.createDynamicsCompressor();
-      comp.threshold.value = -18;
-      comp.knee.value = 12;
-      comp.ratio.value = 8;
-      comp.attack.value = 0.003;
-      comp.release.value = 0.25;
-      master.connect(comp).connect(ctx.destination);
-    }
+    if (!ctx) initCtx();
     if (ctx.state === 'suspended') ctx.resume();
+    decodeAll();
     return ctx;
   }
+
+  function initCtx() {
+    ctx = new (window.AudioContext || window.webkitAudioContext)();
+    master = ctx.createGain();
+    master.gain.value = document.getElementById('volume').value / 100;
+    // safety limiter: keeps stingers from spiking over quiet ambience
+    const comp = ctx.createDynamicsCompressor();
+    comp.threshold.value = -18;
+    comp.knee.value = 12;
+    comp.ratio.value = 8;
+    comp.attack.value = 0.003;
+    comp.release.value = 0.25;
+    master.connect(comp).connect(ctx.destination);
+  }
+
+  // fetch every file up front (tiny: ~1MB total); decode once we have a context
+  Object.entries(FILES).forEach(([id, { src }]) => {
+    fetch(src)
+      .then(r => { if (!r.ok) throw new Error(r.status); return r.arrayBuffer(); })
+      .then(ab => { rawData[id] = ab; if (ctx) decodeAll(); })
+      .catch(() => { /* synth fallback covers it */ });
+  });
+
+  function decodeAll() {
+    Object.keys(rawData).forEach(id => {
+      const ab = rawData[id];
+      delete rawData[id];
+      ctx.decodeAudioData(ab,
+        buf => { buffers[id] = buf; },
+        () => { /* synth fallback covers it */ });
+    });
+  }
+
+  // start decoding as early as the browser allows (context may sit suspended)
+  try { initCtx(); } catch (e) { /* created on first tap instead */ }
 
   document.getElementById('volume').addEventListener('input', e => {
     if (master) master.gain.setTargetAtTime(e.target.value / 100, ctx.currentTime, 0.02);
   });
 
-  // ---- helpers -------------------------------------------------------------
+  // ---- file playback -------------------------------------------------------
+
+  function bufferSource(id) {
+    const src = ctx.createBufferSource();
+    src.buffer = buffers[id];
+    return src;
+  }
+
+  function playFile(id, t) {
+    const spec = FILES[id];
+    const buf = buffers[id];
+    const g = ctx.createGain();
+    g.gain.value = spec.gain || 1;
+    g.connect(master);
+    let out = g;
+    if (spec.distant) {
+      // muffle + echo: same roar, but somewhere over the mountains
+      const lp = ctx.createBiquadFilter();
+      lp.type = 'lowpass'; lp.frequency.value = 420;
+      const dl = ctx.createDelay();
+      dl.delayTime.value = 0.33;
+      const fb = ctx.createGain(); fb.gain.value = 0.4;
+      const wet = ctx.createGain(); wet.gain.value = 0.6;
+      lp.connect(g);
+      lp.connect(dl); dl.connect(fb).connect(dl); dl.connect(wet).connect(g);
+      g.gain.value = (spec.gain || 1) * 0.45;
+      out = lp;
+    }
+    const starts = spec.repeat || [0];
+    let endsAt = t;
+    starts.forEach(off => {
+      const src = bufferSource(id);
+      src.connect(out);
+      src.start(t + off);
+      track(src, t + off + buf.duration);
+      endsAt = Math.max(endsAt, t + off + buf.duration);
+    });
+    if (spec.distant) endsAt += 1.2; // let the echo tail ring
+    return endsAt;
+  }
+
+  function playFileLoop(id) {
+    const spec = FILES[id];
+    const buf = buffers[id];
+    const src = bufferSource(id);
+    src.loop = true;
+    // skip mp3 encoder padding at the edges so the loop doesn't click
+    if (buf.duration > 1) {
+      src.loopStart = 0.05;
+      src.loopEnd = buf.duration - 0.08;
+    }
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.0001, ctx.currentTime);
+    g.gain.exponentialRampToValueAtTime(spec.gain || 1, ctx.currentTime + 0.4);
+    src.connect(g).connect(master);
+    src.start();
+    return () => {
+      g.gain.setTargetAtTime(0.0001, ctx.currentTime, 0.15);
+      setTimeout(() => { try { src.stop(); } catch (e) {} }, 700);
+    };
+  }
+
+  // ---- synth helpers (fallback engine) ------------------------------------
 
   function track(node, stopAt) {
     activeNodes.add(node);
@@ -248,7 +373,6 @@
     return src;
   }
 
-  // drum thump: pitched sine drop + optional noise slap
   function thump(t, fStart, fEnd, peak, decay, dest = master) {
     const o = osc('sine', fStart, t);
     o.frequency.exponentialRampToValueAtTime(fEnd, t + decay);
@@ -258,7 +382,6 @@
     track(o, t + decay + 0.1);
   }
 
-  // short filtered noise tick (clicks, tumblers, ticks)
   function tick(t, freq, peak, dur = 0.04, q = 6) {
     const n = noise(dur + 0.02);
     const f = ctx.createBiquadFilter();
@@ -269,18 +392,16 @@
     track(n, t + dur + 0.03);
   }
 
-  // church/shop bell: inharmonic partial stack
-  function bell(t, base, peak, decay, dest = master) {
+  function bell(t, base, peak, decay) {
     [0.56, 0.92, 1.19, 1.71, 2.0, 2.74].forEach((ratio, i) => {
       const o = osc('sine', base * ratio, t);
       const g = env(t, peak / (i + 1.5), 0.004, decay * (1 - i * 0.1));
-      o.connect(g).connect(dest);
+      o.connect(g).connect(master);
       o.start(t); o.stop(t + decay + 0.1);
       track(o, t + decay + 0.1);
     });
   }
 
-  // brass stab: saw stack with harmonics
   function brass(t, freq, peak, attack, len, detune = 1.004) {
     [1, detune, 2, 3].forEach((mult, i) => {
       const o = osc('sawtooth', freq * mult, t);
@@ -291,7 +412,6 @@
     });
   }
 
-  // simple soft chime note
   function chime(t, freq, peak, decay) {
     const o = osc('sine', freq, t);
     const g = env(t, peak, 0.008, decay);
@@ -300,7 +420,6 @@
     track(o, t + decay + 0.1);
   }
 
-  // shared dragon roar core; amount of muffling sets distance
   function roar(t, dur, gain, lpFreq) {
     const lp = ctx.createBiquadFilter();
     lp.type = 'lowpass'; lp.frequency.value = lpFreq;
@@ -328,7 +447,6 @@
     track(br, t + dur);
   }
 
-  // schedules cycleFn ahead of time every `period` seconds; returns stop()
   function makeLoop(cycleFn, period) {
     let next = ctx.currentTime + 0.06;
     const timer = setInterval(() => {
@@ -337,14 +455,11 @@
     return () => clearInterval(timer);
   }
 
-  // ---- one-shot stingers ---------------------------------------------------
+  // ---- synth one-shot recipes (fallbacks + file-less cues) -----------------
 
   const sounds = {
 
-    // — Combat & danger —
-
     initiative(t) {
-      // war drum double-hit into a brass blast: "roll initiative"
       thump(t, 160, 45, 0.9, 0.3);
       tick(t, 3000, 0.3, 0.03, 1);
       thump(t + 0.22, 160, 45, 0.9, 0.3);
@@ -354,14 +469,12 @@
     },
 
     trapArmed(t) {
-      // the dreaded half-second: "click..."
       tick(t, 2600, 0.5, 0.025, 8);
       tick(t + 0.05, 1400, 0.25, 0.03, 8);
       return t + 0.3;
     },
 
     trapTriggered(t) {
-      // metallic snap, then dart thwip past the ear
       tick(t, 4200, 0.7, 0.03, 3);
       const ping = osc('triangle', 3100, t);
       const pg = env(t, 0.35, 0.003, 0.25);
@@ -382,11 +495,10 @@
     },
 
     bossReveal(t) {
-      // low horn + dissonant choir swell — reserve for THE dragon
       const dur = 2.8;
       brass(t, 65, 0.9, 0.9, dur - 0.9, 1.006);
       brass(t + 0.3, 98, 0.5, 0.9, dur - 1.2, 1.006);
-      [220, 233.1, 329.6].forEach(freq => {   // minor-second rub on top
+      [220, 233.1, 329.6].forEach(freq => {
         const o = osc('sine', freq, t);
         const g = ctx.createGain();
         g.gain.setValueAtTime(0.0001, t + 0.8);
@@ -400,7 +512,6 @@
     },
 
     critHit(t) {
-      // heavy impact + steel shing
       thump(t, 220, 30, 1.0, 0.35);
       const slam = noise(0.1);
       const sg = env(t, 0.7, 0.002, 0.09);
@@ -419,7 +530,6 @@
     },
 
     critFail(t) {
-      // dull, muffled thud — no sad trombone
       thump(t, 90, 38, 0.9, 0.4);
       const flub = osc('sine', 180, t + 0.1);
       flub.frequency.exponentialRampToValueAtTime(70, t + 0.45);
@@ -431,7 +541,6 @@
     },
 
     deathRattle(t) {
-      // mook cleanup: grunt into a fading gurgle
       const o = osc('sawtooth', 95, t);
       o.frequency.exponentialRampToValueAtTime(50, t + 0.9);
       const trem = osc('sine', 22, t);
@@ -450,10 +559,27 @@
       return t + 1.1;
     },
 
-    // — Exploration & discovery —
+    fireball(t) {
+      const wh = noise(0.6);
+      const bp = ctx.createBiquadFilter();
+      bp.type = 'bandpass'; bp.Q.value = 1.2;
+      bp.frequency.setValueAtTime(300, t);
+      bp.frequency.exponentialRampToValueAtTime(3200, t + 0.5);
+      const wg = env(t, 0.55, 0.1, 0.5);
+      wh.connect(bp).connect(wg).connect(master);
+      wh.start(t); wh.stop(t + 0.65);
+      track(wh, t + 0.65);
+      const bt = t + 0.45;
+      const boom = osc('sine', 130, bt);
+      boom.frequency.exponentialRampToValueAtTime(38, bt + 0.6);
+      const bg = env(bt, 0.9, 0.01, 0.9);
+      boom.connect(bg).connect(master);
+      boom.start(bt); boom.stop(bt + 1);
+      track(boom, bt + 1);
+      return bt + 1;
+    },
 
     secretDoor(t) {
-      // stone grinding aside
       const dur = 2.2;
       const gr = noise(dur, 'brown');
       const bp = ctx.createBiquadFilter();
@@ -471,7 +597,6 @@
     },
 
     treasure(t) {
-      // chest-opening jingle + coin pour
       [523.25, 659.25, 783.99, 1046.5].forEach((freq, i) => chime(t + i * 0.09, freq, 0.3, 0.5));
       let time = t + 0.4;
       for (let i = 0; i < 8; i++) {
@@ -489,7 +614,6 @@
     },
 
     levelUp(t) {
-      // triumphant fanfare
       const seq = [[523.25, 0, 0.15], [659.25, 0.15, 0.15], [783.99, 0.3, 0.15], [1046.5, 0.45, 0.9]];
       seq.forEach(([freq, off, len]) => {
         [1, 2, 3].forEach(h => {
@@ -505,14 +629,12 @@
     },
 
     notice(t) {
-      // subtle perception ping — quiet by design
       chime(t, 1318.5, 0.18, 0.25);
       chime(t + 0.09, 1760, 0.22, 0.5);
       return t + 0.7;
     },
 
     lockpickOk(t) {
-      // tumblers... then a clean chunk
       tick(t, 2200, 0.35, 0.03);
       tick(t + 0.22, 2500, 0.35, 0.03);
       tick(t + 0.44, 2800, 0.4, 0.03);
@@ -522,7 +644,6 @@
     },
 
     lockpickFail(t) {
-      // tumblers... snapped pick
       tick(t, 2200, 0.35, 0.03);
       tick(t + 0.25, 2500, 0.35, 0.03);
       const snap = noise(0.04);
@@ -538,10 +659,7 @@
       return t + 1;
     },
 
-    // — Tension & atmosphere (one-shot) —
-
     alert(t) {
-      // "!" — failed stealth, half-ironic, fully effective
       [660, 622].forEach((freq, i) => {
         const at = t + i * 0.09;
         [1, 2].forEach(h => {
@@ -554,8 +672,6 @@
       });
       return t + 0.8;
     },
-
-    // — World & NPC —
 
     doorKnock(t) {
       [0, 0.3, 0.6].forEach(off => {
@@ -572,50 +688,20 @@
       slam.connect(sg).connect(master);
       slam.start(t); slam.stop(t + 0.15);
       track(slam, t + 0.15);
-      tick(t + 0.13, 300, 0.25, 0.08, 2);  // frame rattle
+      tick(t + 0.13, 300, 0.25, 0.08, 2);
       tick(t + 0.24, 260, 0.15, 0.08, 2);
       return t + 0.9;
     },
 
     townBell(t) {
-      // "you've arrived somewhere safe"
       bell(t, 196, 0.5, 2);
       bell(t + 1.1, 196, 0.5, 2);
       return t + 3.2;
     },
 
     dragonFar(t) {
-      // Cryovain, somewhere over the mountains — muffled + echo
-      const dur = 1.8;
-      const dl = ctx.createDelay();
-      dl.delayTime.value = 0.33;
-      const fb = ctx.createGain(); fb.gain.value = 0.4;
-      const wet = ctx.createGain(); wet.gain.value = 0.5;
-      const send = ctx.createGain(); send.gain.value = 1;
-      send.connect(dl); dl.connect(fb).connect(dl); dl.connect(wet).connect(master);
-      const hold = master;
-      // temporarily reroute roar through the muffle+echo by wrapping master
-      roarInto(t, dur, 0.35, 350, send);
-      return t + dur + 1.2;
-
-      function roarInto(t0, d, gain, lpFreq, dest) {
-        const lp = ctx.createBiquadFilter();
-        lp.type = 'lowpass'; lp.frequency.value = lpFreq;
-        lp.connect(hold); lp.connect(dest);
-        [1, 1.007, 0.5].forEach((mult, i) => {
-          const o = osc('sawtooth', 110 * mult, t0);
-          o.frequency.exponentialRampToValueAtTime(65 * mult, t0 + d);
-          const g = env(t0, (i === 2 ? 0.55 : 0.32) * gain, 0.25, d - 0.2);
-          o.connect(g).connect(lp);
-          o.start(t0); o.stop(t0 + d + 0.1);
-          track(o, t0 + d + 0.1);
-        });
-        const br = noise(d, 'brown');
-        const bg = env(t0, 0.3 * gain, 0.25, d - 0.25);
-        br.connect(bg).connect(lp);
-        br.start(t0); br.stop(t0 + d);
-        track(br, t0 + d);
-      }
+      roar(t, 1.8, 0.35, 350);
+      return t + 3;
     },
 
     dragonClose(t) {
@@ -624,7 +710,6 @@
     },
 
     warhorn(t) {
-      // orc raiders on the horizon
       const dur = 2.4;
       const lp = ctx.createBiquadFilter();
       lp.type = 'lowpass'; lp.frequency.value = 900;
@@ -646,7 +731,6 @@
     },
 
     magicCast(t) {
-      // generic arcane whoosh + sparkle
       const wh = noise(0.5);
       const bp = ctx.createBiquadFilter();
       bp.type = 'bandpass'; bp.Q.value = 1.5;
@@ -661,7 +745,6 @@
     },
 
     necroCast(t) {
-      // corrupted version — inverted sweep, dissonant, wobbling
       const wh = noise(0.7, 'brown');
       const bp = ctx.createBiquadFilter();
       bp.type = 'bandpass'; bp.Q.value = 2;
@@ -671,7 +754,7 @@
       wh.connect(bp).connect(wg).connect(master);
       wh.start(t); wh.stop(t + 0.75);
       track(wh, t + 0.75);
-      [138.6, 146.8].forEach(freq => {      // minor-second growl
+      [138.6, 146.8].forEach(freq => {
         const o = osc('sawtooth', freq, t + 0.15);
         o.frequency.linearRampToValueAtTime(freq * 0.8, t + 1.1);
         const wob = osc('sine', 7, t);
@@ -688,10 +771,7 @@
       return t + 1.2;
     },
 
-    // — Meta / table —
-
     sessionStart(t) {
-      // the cold-open theme: same three notes every week
       thump(t, 150, 40, 0.9, 0.35);
       [[293.66, 0.1], [392, 0.32], [587.33, 0.54]].forEach(([freq, off]) => {
         [1, 2].forEach(h => {
@@ -706,7 +786,6 @@
     },
 
     restComplete(t) {
-      // campfire crackle fading into a save-point chime
       const fire = noise(1.6, 'brown');
       const lp = ctx.createBiquadFilter();
       lp.type = 'lowpass'; lp.frequency.value = 800;
@@ -724,14 +803,12 @@
     },
 
     questAccepted(t) {
-      // two rising notes: a job's been taken off the board
       chime(t, 587.33, 0.3, 0.3);
       chime(t + 0.16, 880, 0.35, 0.7);
       return t + 1;
     },
 
     questComplete(t) {
-      // the motif resolved: falling home + sparkle
       chime(t, 880, 0.3, 0.25);
       chime(t + 0.16, 587.33, 0.3, 0.3);
       chime(t + 0.32, 1174.7, 0.3, 0.9);
@@ -740,18 +817,16 @@
     },
 
     shopBell(t) {
-      // Barthen's Provisions, open for business
       bell(t, 1200, 0.35, 0.7);
       bell(t + 0.18, 1200, 0.3, 0.9);
       return t + 1.3;
     }
   };
 
-  // ---- looping cues (tap on / tap off) -------------------------------------
+  // ---- synth loop fallbacks ------------------------------------------------
 
   const loops = {
     lowHP() {
-      // Zelda-style low health beeping
       return makeLoop(t => {
         chime(t, 880, 0.25, 0.07);
         chime(t + 0.16, 880, 0.25, 0.07);
@@ -759,7 +834,6 @@
     },
 
     dread() {
-      // "something is wrong": sub drone + dissonant string, fades in silently
       const nodes = [];
       const g = ctx.createGain();
       g.gain.setValueAtTime(0.0001, ctx.currentTime);
@@ -771,7 +845,7 @@
         o.connect(og).connect(g);
         o.start(); nodes.push(o);
       });
-      [440, 466.16].forEach(freq => {       // high minor-second rub, very faint
+      [440, 466.16].forEach(freq => {
         const o = osc('sine', freq, ctx.currentTime);
         const og = ctx.createGain(); og.gain.value = 0.05;
         o.connect(og).connect(g);
@@ -784,7 +858,6 @@
     },
 
     heartbeat() {
-      // being watched: lub-dub + faint breath
       const breath = noise(2, 'brown');
       breath.loop = true;
       const bf = ctx.createBiquadFilter();
@@ -803,12 +876,72 @@
     },
 
     countdown() {
-      // ticking clock: decide NOW
       let hi = true;
       return makeLoop(t => {
         tick(t, hi ? 1900 : 1400, 0.45, 0.025, 9);
         hi = !hi;
       }, 0.5);
+    },
+
+    tavern() {
+      // murmuring feast crowd, synth approximation
+      const mur = noise(2, 'brown');
+      mur.loop = true;
+      const lp = ctx.createBiquadFilter();
+      lp.type = 'lowpass'; lp.frequency.value = 500;
+      const mod = osc('sine', 2.3, ctx.currentTime);
+      const mg = ctx.createGain(); mg.gain.value = 120;
+      mod.connect(mg).connect(lp.frequency);
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0.0001, ctx.currentTime);
+      g.gain.exponentialRampToValueAtTime(0.4, ctx.currentTime + 0.6);
+      mur.connect(lp).connect(g).connect(master);
+      mur.start(); mod.start();
+      const stopClinks = makeLoop(t => {
+        if (Math.random() < 0.3) {
+          const clink = osc('triangle', 2200 + Math.random() * 1200, t);
+          const cg = env(t, 0.1, 0.003, 0.25);
+          clink.connect(cg).connect(master);
+          clink.start(t); clink.stop(t + 0.3);
+          track(clink, t + 0.3);
+        }
+      }, 0.8);
+      return () => {
+        stopClinks();
+        g.gain.setTargetAtTime(0.0001, ctx.currentTime, 0.2);
+        setTimeout(() => { try { mur.stop(); mod.stop(); } catch (e) {} }, 900);
+      };
+    },
+
+    storm() {
+      // steady rain, synth approximation, with occasional rumbles
+      const r = noise(2);
+      r.loop = true;
+      const hp = ctx.createBiquadFilter();
+      hp.type = 'highpass'; hp.frequency.value = 700;
+      const lp = ctx.createBiquadFilter();
+      lp.type = 'lowpass'; lp.frequency.value = 6000;
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0.0001, ctx.currentTime);
+      g.gain.exponentialRampToValueAtTime(0.3, ctx.currentTime + 0.8);
+      r.connect(hp).connect(lp).connect(g).connect(master);
+      r.start();
+      const stopRumble = makeLoop(t => {
+        if (Math.random() < 0.12) {
+          const rum = noise(2.5, 'brown');
+          const rlp = ctx.createBiquadFilter();
+          rlp.type = 'lowpass'; rlp.frequency.value = 200;
+          const rg = env(t, 0.5, 0.3, 2);
+          rum.connect(rlp).connect(rg).connect(master);
+          rum.start(t); rum.stop(t + 2.5);
+          track(rum, t + 2.5);
+        }
+      }, 1.5);
+      return () => {
+        stopRumble();
+        g.gain.setTargetAtTime(0.0001, ctx.currentTime, 0.2);
+        setTimeout(() => { try { r.stop(); } catch (e) {} }, 900);
+      };
     }
   };
 
@@ -823,6 +956,7 @@
       { id: 'critHit',      icon: '💥', label: 'Critical Hit' },
       { id: 'critFail',     icon: '😬', label: 'Critical Fail' },
       { id: 'deathRattle',  icon: '☠️', label: 'Enemy Down' },
+      { id: 'fireball',     icon: '🔥', label: 'Fireball' },
       { id: 'lowHP',        icon: '❤️‍🩹', label: 'Low HP', loop: true }
     ]},
     { name: '🗺️ Exploration & Discovery', pads: [
@@ -837,12 +971,14 @@
       { id: 'dread',        icon: '🕯️', label: 'Something Is Wrong', loop: true },
       { id: 'heartbeat',    icon: '🫀', label: 'Being Watched', loop: true },
       { id: 'countdown',    icon: '⏳', label: 'Countdown', loop: true },
+      { id: 'storm',        icon: '⛈️', label: 'Storm', loop: true },
       { id: 'alert',        icon: '❗', label: 'Spotted!' }
     ]},
     { name: '🏰 World & NPCs', pads: [
       { id: 'doorKnock',    icon: '✊', label: 'Door Knock' },
       { id: 'doorSlam',     icon: '🚪', label: 'Door Slam' },
       { id: 'townBell',     icon: '🔔', label: 'Town Bell' },
+      { id: 'tavern',       icon: '🍺', label: 'Tavern', loop: true },
       { id: 'dragonFar',    icon: '🐉', label: 'Dragon (Distant)' },
       { id: 'dragonClose',  icon: '🐉', label: 'Dragon (Close!)' },
       { id: 'warhorn',      icon: '📯', label: 'Orc Warhorn' },
@@ -880,11 +1016,13 @@
             activeLoops.delete(id);
             btn.classList.remove('looping');
           } else {
-            activeLoops.set(id, loops[id]());
+            const stop = buffers[id] ? playFileLoop(id) : loops[id]();
+            activeLoops.set(id, stop);
             btn.classList.add('looping');
           }
         } else {
-          const endsAt = sounds[id](ctx.currentTime + 0.02);
+          const t = ctx.currentTime + 0.02;
+          const endsAt = buffers[id] ? playFile(id, t) : sounds[id](t);
           btn.classList.add('playing');
           setTimeout(() => btn.classList.remove('playing'),
             Math.max(150, (endsAt - ctx.currentTime) * 1000));
