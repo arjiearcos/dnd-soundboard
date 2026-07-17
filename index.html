@@ -1,0 +1,610 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+<meta name="theme-color" content="#1a1226">
+<title>D&D Soundboard</title>
+<style>
+  :root {
+    --bg: #14101d;
+    --panel: #1e1730;
+    --panel-hi: #2a2142;
+    --gold: #d9a94a;
+    --gold-dim: #a37c2f;
+    --text: #ece4d4;
+    --text-dim: #9c92b0;
+    --accent: #7c4dff;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; -webkit-tap-highlight-color: transparent; }
+  html, body { height: 100%; }
+  body {
+    background:
+      radial-gradient(1200px 600px at 50% -10%, #2b1d45 0%, transparent 60%),
+      var(--bg);
+    color: var(--text);
+    font-family: Georgia, 'Times New Roman', serif;
+    touch-action: manipulation;
+    padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+  }
+  header {
+    text-align: center;
+    padding: 1.25rem 1rem 0.5rem;
+  }
+  h1 {
+    font-size: clamp(1.5rem, 5vw, 2.4rem);
+    letter-spacing: 0.06em;
+    color: var(--gold);
+    text-shadow: 0 2px 12px rgba(217, 169, 74, 0.25);
+  }
+  h1 .amp { color: var(--accent); }
+  .subtitle {
+    color: var(--text-dim);
+    font-size: clamp(0.85rem, 2.8vw, 1rem);
+    font-style: italic;
+    margin-top: 0.3rem;
+  }
+  .controls {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.75rem;
+    padding: 0.9rem 1rem;
+    flex-wrap: wrap;
+  }
+  .controls label {
+    color: var(--text-dim);
+    font-size: 0.9rem;
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+  }
+  input[type="range"] {
+    width: min(220px, 50vw);
+    accent-color: var(--gold);
+    touch-action: pan-x;
+  }
+  #stopAll {
+    background: var(--panel-hi);
+    color: var(--text);
+    border: 1px solid var(--gold-dim);
+    border-radius: 10px;
+    padding: 0.5rem 1rem;
+    font-family: inherit;
+    font-size: 0.9rem;
+    cursor: pointer;
+  }
+  #stopAll:active { transform: scale(0.96); }
+  main {
+    max-width: 900px;
+    margin: 0 auto;
+    padding: 0.5rem 0.9rem 2rem;
+  }
+  .grid {
+    display: grid;
+    grid-template-columns: repeat(2, 1fr);
+    gap: 0.7rem;
+  }
+  @media (min-width: 480px) { .grid { grid-template-columns: repeat(3, 1fr); } }
+  @media (min-width: 720px) { .grid { grid-template-columns: repeat(4, 1fr); gap: 0.9rem; } }
+  button.pad {
+    background: linear-gradient(160deg, var(--panel-hi) 0%, var(--panel) 100%);
+    border: 1px solid #3b2f5c;
+    border-radius: 16px;
+    color: var(--text);
+    font-family: inherit;
+    cursor: pointer;
+    padding: 1rem 0.5rem 0.9rem;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 0.35rem;
+    min-height: 96px;
+    box-shadow: 0 3px 10px rgba(0, 0, 0, 0.35);
+    transition: transform 80ms ease, border-color 150ms ease, box-shadow 150ms ease;
+    user-select: none;
+    -webkit-user-select: none;
+  }
+  button.pad:active { transform: scale(0.94); }
+  button.pad.playing {
+    border-color: var(--gold);
+    box-shadow: 0 0 16px rgba(217, 169, 74, 0.35);
+  }
+  .pad .icon { font-size: clamp(1.7rem, 6vw, 2.2rem); line-height: 1; }
+  .pad .label { font-size: clamp(0.78rem, 2.6vw, 0.95rem); letter-spacing: 0.02em; }
+  footer {
+    text-align: center;
+    color: var(--text-dim);
+    font-size: 0.78rem;
+    padding: 0 1rem 1.5rem;
+    font-style: italic;
+  }
+</style>
+</head>
+<body>
+<header>
+  <h1>⚔️ D<span class="amp">&amp;</span>D Soundboard</h1>
+  <p class="subtitle">Tap a rune to conjure the sound</p>
+</header>
+
+<div class="controls">
+  <label>🔊 Volume <input type="range" id="volume" min="0" max="100" value="80"></label>
+  <button id="stopAll">✋ Stop All</button>
+</div>
+
+<main><div class="grid" id="grid"></div></main>
+
+<footer>All sounds are conjured live in your browser — no downloads, no files, pure arcane synthesis.</footer>
+
+<script>
+(() => {
+  'use strict';
+
+  let ctx = null;
+  let master = null;
+  const activeNodes = new Set();
+
+  function audio() {
+    if (!ctx) {
+      ctx = new (window.AudioContext || window.webkitAudioContext)();
+      master = ctx.createGain();
+      master.gain.value = document.getElementById('volume').value / 100;
+      master.connect(ctx.destination);
+    }
+    if (ctx.state === 'suspended') ctx.resume();
+    return ctx;
+  }
+
+  document.getElementById('volume').addEventListener('input', e => {
+    if (master) master.gain.setTargetAtTime(e.target.value / 100, ctx.currentTime, 0.02);
+  });
+
+  // ---- helpers -------------------------------------------------------------
+
+  function track(node, stopAt) {
+    activeNodes.add(node);
+    const ms = Math.max(0, (stopAt - ctx.currentTime) * 1000) + 100;
+    setTimeout(() => activeNodes.delete(node), ms);
+    return node;
+  }
+
+  function env(t0, peak, attack, decay, curveDown = 0.0001) {
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.0001, t0);
+    g.gain.exponentialRampToValueAtTime(peak, t0 + attack);
+    g.gain.exponentialRampToValueAtTime(curveDown, t0 + attack + decay);
+    return g;
+  }
+
+  function osc(type, freq, t0) {
+    const o = ctx.createOscillator();
+    o.type = type;
+    o.frequency.setValueAtTime(freq, t0);
+    return o;
+  }
+
+  function noiseBuffer(seconds, color = 'white') {
+    const len = Math.ceil(ctx.sampleRate * seconds);
+    const buf = ctx.createBuffer(1, len, ctx.sampleRate);
+    const data = buf.getChannelData(0);
+    let last = 0;
+    for (let i = 0; i < len; i++) {
+      const w = Math.random() * 2 - 1;
+      if (color === 'brown') {
+        last = (last + 0.02 * w) / 1.02;
+        data[i] = last * 3.5;
+      } else {
+        data[i] = w;
+      }
+    }
+    return buf;
+  }
+
+  function noise(seconds, color) {
+    const src = ctx.createBufferSource();
+    src.buffer = noiseBuffer(seconds, color);
+    return src;
+  }
+
+  // ---- sound recipes -------------------------------------------------------
+
+  const sounds = {
+    diceRoll(t) {
+      // clattering: a burst of short filtered noise ticks, settling down
+      let time = t;
+      for (let i = 0; i < 9; i++) {
+        const n = noise(0.05);
+        const f = ctx.createBiquadFilter();
+        f.type = 'bandpass';
+        f.frequency.value = 1800 + Math.random() * 2500;
+        f.Q.value = 2;
+        const g = env(time, 0.5 - i * 0.04, 0.002, 0.05);
+        n.connect(f).connect(g).connect(master);
+        n.start(time); n.stop(time + 0.07);
+        track(n, time + 0.07);
+        time += 0.05 + i * 0.028 + Math.random() * 0.02;
+      }
+      return time + 0.1;
+    },
+
+    swordClash(t) {
+      // metallic ring: inharmonic partials + noise strike
+      const strike = noise(0.08);
+      const hf = ctx.createBiquadFilter();
+      hf.type = 'highpass'; hf.frequency.value = 2000;
+      const sg = env(t, 0.7, 0.002, 0.08);
+      strike.connect(hf).connect(sg).connect(master);
+      strike.start(t); strike.stop(t + 0.1);
+      track(strike, t + 0.1);
+      [2489, 3122, 4177, 5233].forEach((freq, i) => {
+        const o = osc('triangle', freq * (0.99 + Math.random() * 0.02), t);
+        const g = env(t, 0.18 / (i + 1) + 0.06, 0.003, 0.9 + Math.random() * 0.4);
+        o.connect(g).connect(master);
+        o.start(t); o.stop(t + 1.5);
+        track(o, t + 1.5);
+      });
+      return t + 1.5;
+    },
+
+    fireball(t) {
+      // whoosh sweep up, then a low boom with crackle
+      const wh = noise(0.6);
+      const bp = ctx.createBiquadFilter();
+      bp.type = 'bandpass'; bp.Q.value = 1.2;
+      bp.frequency.setValueAtTime(300, t);
+      bp.frequency.exponentialRampToValueAtTime(3200, t + 0.5);
+      const wg = env(t, 0.55, 0.1, 0.5);
+      wh.connect(bp).connect(wg).connect(master);
+      wh.start(t); wh.stop(t + 0.65);
+      track(wh, t + 0.65);
+
+      const bt = t + 0.45;
+      const boom = osc('sine', 130, bt);
+      boom.frequency.exponentialRampToValueAtTime(38, bt + 0.6);
+      const bg = env(bt, 0.9, 0.01, 0.9);
+      boom.connect(bg).connect(master);
+      boom.start(bt); boom.stop(bt + 1);
+      track(boom, bt + 1);
+
+      const cr = noise(1, 'brown');
+      const lp = ctx.createBiquadFilter();
+      lp.type = 'lowpass'; lp.frequency.value = 900;
+      const cg = env(bt, 0.5, 0.01, 1);
+      cr.connect(lp).connect(cg).connect(master);
+      cr.start(bt); cr.stop(bt + 1.1);
+      track(cr, bt + 1.1);
+      return bt + 1.1;
+    },
+
+    magicSpell(t) {
+      // shimmering ascending arpeggio with echoes
+      const notes = [523.25, 659.25, 783.99, 1046.5, 1318.5, 1568];
+      const delay = ctx.createDelay();
+      delay.delayTime.value = 0.18;
+      const fb = ctx.createGain(); fb.gain.value = 0.35;
+      const dOut = ctx.createGain(); dOut.gain.value = 0.5;
+      delay.connect(fb).connect(delay);
+      delay.connect(dOut).connect(master);
+      notes.forEach((freq, i) => {
+        const nt = t + i * 0.09;
+        const o = osc('sine', freq, nt);
+        const g = env(nt, 0.28, 0.01, 0.5);
+        o.connect(g);
+        g.connect(master);
+        g.connect(delay);
+        o.start(nt); o.stop(nt + 0.6);
+        track(o, nt + 0.6);
+      });
+      return t + 2.2;
+    },
+
+    dragonRoar(t) {
+      // low detuned saws with vibrato + breath noise, pitch falling
+      const dur = 1.8;
+      [1, 1.007, 0.5].forEach((mult, i) => {
+        const o = osc('sawtooth', 110 * mult, t);
+        o.frequency.exponentialRampToValueAtTime(65 * mult, t + dur);
+        const vib = osc('sine', 11, t);
+        const vg = ctx.createGain(); vg.gain.value = 14;
+        vib.connect(vg).connect(o.frequency);
+        const sh = ctx.createWaveShaper();
+        const curve = new Float32Array(256);
+        for (let j = 0; j < 256; j++) {
+          const x = (j / 128) - 1;
+          curve[j] = Math.tanh(2.5 * x);
+        }
+        sh.curve = curve;
+        const g = env(t, i === 2 ? 0.5 : 0.3, 0.12, dur - 0.1);
+        o.connect(sh).connect(g).connect(master);
+        o.start(t); vib.start(t);
+        o.stop(t + dur + 0.1); vib.stop(t + dur + 0.1);
+        track(o, t + dur + 0.1); track(vib, t + dur + 0.1);
+      });
+      const br = noise(dur, 'brown');
+      const bf = ctx.createBiquadFilter();
+      bf.type = 'lowpass'; bf.frequency.value = 1400;
+      const bg2 = env(t, 0.35, 0.15, dur - 0.15);
+      br.connect(bf).connect(bg2).connect(master);
+      br.start(t); br.stop(t + dur);
+      track(br, t + dur);
+      return t + dur;
+    },
+
+    thunder(t) {
+      // sharp crack then long rolling rumble
+      const crack = noise(0.12);
+      const cg = env(t, 0.85, 0.002, 0.12);
+      crack.connect(cg).connect(master);
+      crack.start(t); crack.stop(t + 0.15);
+      track(crack, t + 0.15);
+
+      const rum = noise(3.2, 'brown');
+      const lp = ctx.createBiquadFilter();
+      lp.type = 'lowpass';
+      lp.frequency.setValueAtTime(400, t);
+      lp.frequency.exponentialRampToValueAtTime(60, t + 3);
+      const rg = env(t + 0.05, 0.9, 0.05, 3);
+      rum.connect(lp).connect(rg).connect(master);
+      rum.start(t); rum.stop(t + 3.3);
+      track(rum, t + 3.3);
+      return t + 3.3;
+    },
+
+    rain(t) {
+      // steady filtered noise with gentle movement
+      const dur = 5;
+      const r = noise(dur);
+      const hp = ctx.createBiquadFilter();
+      hp.type = 'highpass'; hp.frequency.value = 700;
+      const lp = ctx.createBiquadFilter();
+      lp.type = 'lowpass'; lp.frequency.value = 6000;
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0.0001, t);
+      g.gain.exponentialRampToValueAtTime(0.35, t + 0.6);
+      g.gain.setValueAtTime(0.35, t + dur - 0.8);
+      g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+      r.connect(hp).connect(lp).connect(g).connect(master);
+      r.start(t); r.stop(t + dur);
+      track(r, t + dur);
+      return t + dur;
+    },
+
+    tavern(t) {
+      // low murmur + occasional mug clinks
+      const dur = 4.5;
+      const mur = noise(dur, 'brown');
+      const lp = ctx.createBiquadFilter();
+      lp.type = 'lowpass'; lp.frequency.value = 500;
+      const mod = osc('sine', 2.3, t);
+      const mg = ctx.createGain(); mg.gain.value = 120;
+      mod.connect(mg).connect(lp.frequency);
+      const g = env(t, 0.4, 0.5, dur - 0.5);
+      mur.connect(lp).connect(g).connect(master);
+      mur.start(t); mod.start(t);
+      mur.stop(t + dur); mod.stop(t + dur);
+      track(mur, t + dur); track(mod, t + dur);
+      for (let i = 0; i < 4; i++) {
+        const ct = t + 0.6 + Math.random() * (dur - 1.5);
+        const clink = osc('triangle', 2200 + Math.random() * 1200, ct);
+        const cg = env(ct, 0.12, 0.003, 0.25);
+        clink.connect(cg).connect(master);
+        clink.start(ct); clink.stop(ct + 0.3);
+        track(clink, ct + 0.3);
+      }
+      return t + dur;
+    },
+
+    doorCreak(t) {
+      // slow wavering saw, like old hinges
+      const dur = 1.6;
+      const o = osc('sawtooth', 280, t);
+      const now = t;
+      let f = 280;
+      for (let i = 1; i <= 16; i++) {
+        f += (Math.random() - 0.35) * 60;
+        f = Math.max(160, Math.min(620, f));
+        o.frequency.linearRampToValueAtTime(f, now + (dur * i) / 16);
+      }
+      const bp = ctx.createBiquadFilter();
+      bp.type = 'bandpass'; bp.frequency.value = 800; bp.Q.value = 3;
+      const g = env(t, 0.35, 0.15, dur - 0.1);
+      o.connect(bp).connect(g).connect(master);
+      o.start(t); o.stop(t + dur);
+      track(o, t + dur);
+      return t + dur;
+    },
+
+    footsteps(t) {
+      // four alternating thumps on stone
+      let time = t;
+      for (let i = 0; i < 4; i++) {
+        const o = osc('sine', i % 2 ? 78 : 92, time);
+        o.frequency.exponentialRampToValueAtTime(40, time + 0.12);
+        const g = env(time, 0.8, 0.005, 0.13);
+        o.connect(g).connect(master);
+        o.start(time); o.stop(time + 0.18);
+        track(o, time + 0.18);
+        const scuff = noise(0.05);
+        const hp = ctx.createBiquadFilter();
+        hp.type = 'highpass'; hp.frequency.value = 1500;
+        const sg = env(time, 0.08, 0.002, 0.05);
+        scuff.connect(hp).connect(sg).connect(master);
+        scuff.start(time); scuff.stop(time + 0.06);
+        track(scuff, time + 0.06);
+        time += 0.42;
+      }
+      return time;
+    },
+
+    coins(t) {
+      // a handful of gold hitting the table
+      let time = t;
+      for (let i = 0; i < 7; i++) {
+        const freq = 3800 + Math.random() * 2600;
+        [1, 1.51].forEach(mult => {
+          const o = osc('triangle', freq * mult, time);
+          const g = env(time, 0.14, 0.002, 0.28 + Math.random() * 0.2);
+          o.connect(g).connect(master);
+          o.start(time); o.stop(time + 0.55);
+          track(o, time + 0.55);
+        });
+        time += 0.04 + Math.random() * 0.09;
+      }
+      return time + 0.5;
+    },
+
+    monsterGrowl(t) {
+      // guttural low saw with tremolo
+      const dur = 1.5;
+      const o = osc('sawtooth', 72, t);
+      o.frequency.linearRampToValueAtTime(55, t + dur);
+      const trem = osc('sine', 26, t);
+      const tg = ctx.createGain(); tg.gain.value = 0.5;
+      const tOff = ctx.createGain(); tOff.gain.value = 1;
+      const vca = ctx.createGain();
+      trem.connect(tg).connect(vca.gain);
+      const lp = ctx.createBiquadFilter();
+      lp.type = 'lowpass'; lp.frequency.value = 500;
+      const g = env(t, 0.55, 0.1, dur - 0.1);
+      o.connect(lp).connect(vca).connect(g).connect(master);
+      o.start(t); trem.start(t);
+      o.stop(t + dur); trem.stop(t + dur);
+      track(o, t + dur); track(trem, t + dur);
+      return t + dur;
+    },
+
+    wolfHowl(t) {
+      // long gliding sine with vibrato tail
+      const dur = 2.2;
+      const o = osc('sine', 320, t);
+      o.frequency.exponentialRampToValueAtTime(660, t + 0.5);
+      o.frequency.setValueAtTime(660, t + 1.1);
+      o.frequency.exponentialRampToValueAtTime(430, t + dur);
+      const vib = osc('sine', 5.5, t);
+      const vg = ctx.createGain(); vg.gain.value = 12;
+      vib.connect(vg).connect(o.frequency);
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0.0001, t);
+      g.gain.exponentialRampToValueAtTime(0.4, t + 0.4);
+      g.gain.setValueAtTime(0.4, t + 1.4);
+      g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+      o.connect(g).connect(master);
+      o.start(t); vib.start(t);
+      o.stop(t + dur); vib.stop(t + dur);
+      track(o, t + dur); track(vib, t + dur);
+      return t + dur;
+    },
+
+    bowArrow(t) {
+      // string twang, flight whoosh, thunk
+      const tw = osc('triangle', 180, t);
+      tw.frequency.exponentialRampToValueAtTime(90, t + 0.08);
+      const twg = env(t, 0.5, 0.002, 0.09);
+      tw.connect(twg).connect(master);
+      tw.start(t); tw.stop(t + 0.12);
+      track(tw, t + 0.12);
+
+      const wh = noise(0.35);
+      const bp = ctx.createBiquadFilter();
+      bp.type = 'bandpass'; bp.Q.value = 2;
+      bp.frequency.setValueAtTime(4000, t + 0.05);
+      bp.frequency.exponentialRampToValueAtTime(1200, t + 0.35);
+      const wg = env(t + 0.05, 0.3, 0.02, 0.3);
+      wh.connect(bp).connect(wg).connect(master);
+      wh.start(t + 0.05); wh.stop(t + 0.4);
+      track(wh, t + 0.4);
+
+      const th = osc('sine', 110, t + 0.4);
+      th.frequency.exponentialRampToValueAtTime(50, t + 0.5);
+      const thg = env(t + 0.4, 0.7, 0.004, 0.12);
+      th.connect(thg).connect(master);
+      th.start(t + 0.4); th.stop(t + 0.55);
+      track(th, t + 0.55);
+      return t + 0.55;
+    },
+
+    heal(t) {
+      // warm rising major chord swell
+      const notes = [392, 493.88, 587.33, 783.99];
+      notes.forEach((freq, i) => {
+        const o = osc('sine', freq, t);
+        const g = ctx.createGain();
+        const nt = t + i * 0.12;
+        g.gain.setValueAtTime(0.0001, nt);
+        g.gain.exponentialRampToValueAtTime(0.22, nt + 0.4);
+        g.gain.exponentialRampToValueAtTime(0.0001, nt + 1.6);
+        o.connect(g).connect(master);
+        o.start(nt); o.stop(nt + 1.7);
+        track(o, nt + 1.7);
+      });
+      return t + 2.2;
+    },
+
+    victory(t) {
+      // short brass-y fanfare
+      const seq = [
+        [523.25, 0, 0.18], [523.25, 0.2, 0.18], [523.25, 0.4, 0.18],
+        [659.25, 0.6, 0.55], [523.25, 1.0, 0.18], [659.25, 1.2, 0.7]
+      ];
+      seq.forEach(([freq, off, len]) => {
+        [1, 2, 3].forEach(h => {
+          const o = osc('square', freq * h, t + off);
+          const g = env(t + off, 0.16 / h, 0.02, len);
+          o.connect(g).connect(master);
+          o.start(t + off); o.stop(t + off + len + 0.1);
+          track(o, t + off + len + 0.1);
+        });
+      });
+      return t + 2.1;
+    }
+  };
+
+  // ---- board ---------------------------------------------------------------
+
+  const board = [
+    { id: 'diceRoll',     icon: '🎲', label: 'Dice Roll' },
+    { id: 'swordClash',   icon: '⚔️', label: 'Sword Clash' },
+    { id: 'bowArrow',     icon: '🏹', label: 'Bow & Arrow' },
+    { id: 'fireball',     icon: '🔥', label: 'Fireball' },
+    { id: 'magicSpell',   icon: '✨', label: 'Magic Spell' },
+    { id: 'heal',         icon: '💚', label: 'Healing' },
+    { id: 'dragonRoar',   icon: '🐉', label: 'Dragon Roar' },
+    { id: 'monsterGrowl', icon: '👹', label: 'Monster Growl' },
+    { id: 'wolfHowl',     icon: '🐺', label: 'Wolf Howl' },
+    { id: 'thunder',      icon: '⛈️', label: 'Thunder' },
+    { id: 'rain',         icon: '🌧️', label: 'Rain' },
+    { id: 'tavern',       icon: '🍺', label: 'Tavern' },
+    { id: 'doorCreak',    icon: '🚪', label: 'Door Creak' },
+    { id: 'footsteps',    icon: '👣', label: 'Footsteps' },
+    { id: 'coins',        icon: '💰', label: 'Gold Coins' },
+    { id: 'victory',      icon: '🎺', label: 'Victory' }
+  ];
+
+  const grid = document.getElementById('grid');
+  board.forEach(({ id, icon, label }) => {
+    const btn = document.createElement('button');
+    btn.className = 'pad';
+    btn.innerHTML = `<span class="icon">${icon}</span><span class="label">${label}</span>`;
+    btn.setAttribute('aria-label', `Play ${label} sound`);
+    btn.addEventListener('pointerdown', () => {
+      audio();
+      const endsAt = sounds[id](ctx.currentTime + 0.02);
+      btn.classList.add('playing');
+      setTimeout(() => btn.classList.remove('playing'),
+        Math.max(150, (endsAt - ctx.currentTime) * 1000));
+    });
+    grid.appendChild(btn);
+  });
+
+  document.getElementById('stopAll').addEventListener('click', () => {
+    if (!ctx) return;
+    activeNodes.forEach(node => {
+      try { node.stop(); } catch (e) { /* already stopped */ }
+    });
+    activeNodes.clear();
+    document.querySelectorAll('.pad.playing').forEach(b => b.classList.remove('playing'));
+  });
+})();
+</script>
+</body>
+</html>
